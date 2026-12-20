@@ -20,7 +20,7 @@
 | ------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | **VPC**                               | 自分専用の仮想ネットワーク。リージョンごとに作る                                         | 他人のネットワークと完全に分かれる                                       |
 | **サブネット**                        | VPC の中の区画。**1 つのアベイラビリティーゾーン（AZ）に属し、複数の AZ にまたがれない** | 冗長化（片方の AZ が止まっても動く）のために、2 つ以上の AZ に分ける     |
-| **パブリックサブネット**              | インターネットゲートウェイへの経路（ルート）がある区画                                   | インターネットから届く場所（アプリや踏み台）                             |
+| **パブリックサブネット**              | インターネットゲートウェイへの経路（ルート）がある区画                                   | インターネットから届く場所（アプリサーバー）                             |
 | **プライベートサブネット**            | インターネットゲートウェイへの経路が無い区画                                             | インターネットから届かない場所（DB）                                     |
 | **ルートテーブル**                    | 通信の行き先の地図                                                                       | 「インターネットへ行く道」があるかを決める                               |
 | **インターネットゲートウェイ（IGW）** | VPC とインターネットをつなぐ出入口                                                       | パブリックにしたいときだけ付ける                                         |
@@ -32,12 +32,12 @@
 
 ## 3. 設計（作る前に紙に書く）
 
-学習用の最小構成は次のとおりです。
+最小構成は次のとおりです（CIDR は例。ウィザードが自動で決める値でもよい）。
 
 ```
 VPC: login-app-vpc（例: 10.0.0.0/16）
 ├─ AZ-a（ここにすべてのサーバーを置く）
-│   ├─ public-a   10.0.1.0/24   … 踏み台 EC2 を置く（インターネットへの経路あり）
+│   ├─ public-a   10.0.1.0/24   … アプリサーバー EC2 を置く（インターネットへの経路あり）
 │   └─ private-a  10.0.11.0/24  … RDS を置く（インターネットへの経路なし）
 └─ AZ-b（DB サブネットグループの要件を満たすためだけに作る。中身は空）
     └─ private-b  10.0.12.0/24  … RDS は置かない。サブネットグループの条件用
@@ -45,11 +45,11 @@ VPC: login-app-vpc（例: 10.0.0.0/16）
 
 **AZ-a だけでは RDS は作れません（公式の要件）。** RDS のサブネットグループは、**少なくとも 2 つの AZ にそれぞれサブネットがある**ことを要求します（公式ページ「Working with DB subnet groups」）。そのため、次のように割り切ります。
 
-- サーバー（踏み台）と DB の本体は **AZ-a** だけに置く。
+- サーバー（アプリサーバー）と DB の本体は **AZ-a** だけに置く。
 - **AZ-b の private-b は「空の要件用サブネット」として 1 つだけ作る。** 料金はかからず、RDS も置かない。
-- public-b は作らない（使わないため）。
+- public-b は、使わない（ウィザードの都合で作られても、空のままにする）。
 
-**なぜこの割り切りか**: 学習の目的は「VPC・踏み台・DB の関係」を理解することです。冗長化（片方の AZ が止まっても動く構成）は、本番で検討すれば十分です。
+**なぜこの割り切りか**: 目的は「VPC・アプリサーバー・DB の関係」を理解し、小さく安全に動かすことです。冗長化（片方の AZ が止まっても動く構成）は、本番で検討すれば十分です。
 
 **なぜ CIDR が `10.0.0.0/16` か**: 家庭のネットワークの `192.168.x.x` と重ならない範囲を選ぶ。将来、他の VPC とつなぐときに重なると困るため。
 
@@ -63,12 +63,18 @@ VPC: login-app-vpc（例: 10.0.0.0/16）
    - Name tag auto-generation: `login-app`（タグの接頭語になる）
    - IPv4 CIDR: `10.0.0.0/16`
    - Number of Availability Zones: **2**（DB サブネットグループの要件のため）
-   - Number of public subnets: **1**（AZ-a に作られる。踏み台用）
+   - Number of public subnets: **1**（AZ-a に作られる。アプリサーバー用）
+     - **画面の選択肢が「0 か 2」などで 1 を選べない場合**は、**2** を選ぶ。AZ-b の public は使わない（空のまま。料金はかからない。気になるなら、作成後に削除してよい）。
    - Number of private subnets: **2**（AZ-a の DB 用と、AZ-b の要件用）
    - NAT gateways: **None（なし）**（**重要**: NAT Gateway は時間あたりの料金が高く、学習では不要）
    - VPC endpoints: **None**（学習では不要）
    - DNS hostnames: **有効**（オン）
 4. **Create VPC** を押す。
+5. **サブネットの名前を付け替える（重要）**: ウィザードは、`login-app-subnet-public1-ap-southeast-2a` のような名前を自動で付ける。後の章では次の名前で呼ぶので、**VPC → Subnets** で、各サブネットの Name を書き換える。
+   - AZ-a の public → `public-a`（10.0.1.0/24）
+   - AZ-a の private → `private-a`（10.0.11.0/24 になる想定。CIDR を見て判断する）
+   - AZ-b の private → `private-b`（10.0.12.0/24 になる想定）
+   - **CIDR は自動で決まる。** 画面の CIDR が上の表と違っても、「AZ-a の private に RDS を置く」ことが守られていればよい。
 
 **なぜ NAT Gateway を作らないか**: NAT Gateway は、プライベートサブネットから外向きの通信をするための部品です。作ったまま忘れると、使っていなくても料金がかかり続けます。学習では、DB を外に出さないので不要です。
 
@@ -101,32 +107,38 @@ aws ec2 modify-vpc-attribute --vpc-id $VPC_ID --enable-dns-support --region $REG
 
 ## 6. 手順 C：セキュリティグループを作る（最重要）
 
-**なぜ 2 つに分けるか**: アプリの踏み台と、DB では、許可する相手が違うからです。「相手を名前（SG）で指定する」と、IP アドレスが変わっても安全なままです。
+**なぜ 2 つに分けるか**: アプリサーバーと、DB では、許可する相手が違うからです。「相手を名前（SG）で指定する」と、IP アドレスが変わっても安全なままです。
 
-### SG-1：`sg-bastion`（踏み台 EC2 用）
+### SG-1：`sg-app`（アプリサーバー EC2 用）
 
-| 方向                  | ルール                     | 理由                                             |
-| --------------------- | -------------------------- | ------------------------------------------------ |
-| Inbound（入ってくる） | **なし**                   | SSM Session Manager を使うので、ポートを開けない |
-| Outbound（出ていく）  | 既定の「すべて許可」のまま | SSM や、パッケージの更新（dnf）に必要            |
+| 方向                  | ルール                          | 理由                                                               |
+| --------------------- | ------------------------------- | ------------------------------------------------------------------ |
+| Inbound（入ってくる） | **TCP 443、送信元 `0.0.0.0/0`** | ユーザーが HTTPS でアプリを開くため（公開する唯一の入口）          |
+| Inbound（入ってくる） | **TCP 80、送信元 `0.0.0.0/0`**  | HTTPS 証明書の自動取得（Let's Encrypt）と、HTTP→HTTPS の転送に必要 |
+| Inbound（入ってくる） | **22（SSH）は作らない**         | 管理は SSM Session Manager で行うので、ポートを開けない            |
+| Outbound（出ていく）  | 既定の「すべて許可」のまま      | SSM・OS の更新・SES への送信・Secrets Manager・証明書の取得に必要  |
+
+> **この SG で `0.0.0.0/0` を許してよいのは、80 と 443 だけ。** アプリの `3000` 番ポートは、サーバーの中（localhost）だけで使い、外には開けない。
 
 ### SG-2：`sg-db`（RDS 用）
 
-| 方向                  | ルール                                            | 理由                         |
-| --------------------- | ------------------------------------------------- | ---------------------------- |
-| Inbound（入ってくる） | **TCP 5432（PostgreSQL）、送信元 = `sg-bastion`** | 踏み台からだけ DB につなげる |
-| Outbound              | 既定のまま                                        | —                            |
+| 方向                  | ルール                                        | 理由                                 |
+| --------------------- | --------------------------------------------- | ------------------------------------ |
+| Inbound（入ってくる） | **TCP 5432（PostgreSQL）、送信元 = `sg-app`** | アプリサーバーからだけ DB につなげる |
+| Outbound              | 既定のまま                                    | —                                    |
 
 **やってはいけない設定**
 
 - `Inbound 0.0.0.0/0 の 5432`（インターネット全体から DB に入れる）
 - `Inbound 0.0.0.0/0 の 22`（インターネット全体から SSH できる）
+- `Inbound 0.0.0.0/0 の 3000`（アプリの内部ポートを、そのまま公開する）
 
 **手順（コンソール）**
 
 1. **VPC → Security groups → Create security group**。
-2. 名前 `sg-bastion`、VPC は `login-app-vpc` を選ぶ。Inbound は追加しない。作成。
-3. 同じ要領で `sg-db` を作る。Inbound に、Type = PostgreSQL（5432）、Source = `sg-bastion` を追加する。
+2. 名前 `sg-app`、VPC は `login-app-vpc` を選ぶ。Inbound に、HTTPS（443）と HTTP（80）を、Source = Anywhere-IPv4（`0.0.0.0/0`）で追加。作成。
+3. 同じ要領で `sg-db` を作る。Inbound に、Type = PostgreSQL（5432）、Source = `sg-app` を追加する。
+4. 両方に、タグ `Project=login-app`、`Env=production`（学習用なら `learning`）を付ける。
 
 **CLI**
 
@@ -134,16 +146,21 @@ aws ec2 modify-vpc-attribute --vpc-id $VPC_ID --enable-dns-support --region $REG
 VPC_ID=vpc-xxxxxxxx          # 手順 A で作った VPC の ID に置き換える
 REGION=ap-southeast-2
 
-BASTION_SG=$(aws ec2 create-security-group --group-name sg-bastion \
-  --description "bastion (no inbound)" --vpc-id $VPC_ID --region $REGION \
+APP_SG=$(aws ec2 create-security-group --group-name sg-app \
+  --description "app server: 80/443 from internet" --vpc-id $VPC_ID --region $REGION \
   --query GroupId --output text)
 
+aws ec2 authorize-security-group-ingress --group-id $APP_SG --region $REGION \
+  --ip-permissions \
+  'IpProtocol=tcp,FromPort=443,ToPort=443,IpRanges=[{CidrIp=0.0.0.0/0}]' \
+  'IpProtocol=tcp,FromPort=80,ToPort=80,IpRanges=[{CidrIp=0.0.0.0/0}]'
+
 DB_SG=$(aws ec2 create-security-group --group-name sg-db \
-  --description "db: 5432 from bastion only" --vpc-id $VPC_ID --region $REGION \
+  --description "db: 5432 from app server only" --vpc-id $VPC_ID --region $REGION \
   --query GroupId --output text)
 
 aws ec2 authorize-security-group-ingress --group-id $DB_SG --region $REGION \
-  --protocol tcp --port 5432 --source-group $BASTION_SG
+  --protocol tcp --port 5432 --source-group $APP_SG
 ```
 
 ## 7. 手順 D：DB 用のサブネットグループを作る（RDS の準備）
@@ -158,21 +175,22 @@ RDS を作るときに、「どのサブネットに置いてよいか」を決�
 
 ## 8. 運用のポイント
 
-| 項目                   | やること                                         | 理由                                               |
-| ---------------------- | ------------------------------------------------ | -------------------------------------------------- |
-| SG の変更記録          | 変更の理由を、タグや手順書に書く                 | 半年後に「なぜこの穴があるのか」を説明できるように |
-| 開けたポートの定期確認 | 月 1 回、`0.0.0.0/0` のルールが無いかを確認      | 一時的な開放の消し忘れを防ぐ                       |
-| タグ                   | `Project=login-app`、`Env=learning` などを付ける | 費用の集計と、後片付けのため                       |
+| 項目                   | やること                                           | 理由                                               |
+| ---------------------- | -------------------------------------------------- | -------------------------------------------------- |
+| SG の変更記録          | 変更の理由を、タグや手順書に書く                   | 半年後に「なぜこの穴があるのか」を説明できるように |
+| 開けたポートの定期確認 | 月 1 回、`0.0.0.0/0` が **80 と 443 だけ**か確認   | 一時的な開放の消し忘れを防ぐ                       |
+| タグ                   | `Project=login-app`、`Env=production` などを付ける | 費用の集計と、後片付けのため                       |
 
-**確認コマンド（開放されているかをチェック）**
+**確認コマンド（インターネット全体に開いているポートの一覧）**
 
 ```bash
 aws ec2 describe-security-groups --region $REGION \
   --filters Name=ip-permission.cidr,Values=0.0.0.0/0 \
-  --query 'SecurityGroups[].{Name:GroupName,Id:GroupId}' --output table
+  --query 'SecurityGroups[].{Name:GroupName,Rules:IpPermissions[].{From:FromPort,To:ToPort,Cidrs:IpRanges[].CidrIp}}' \
+  --output json
 ```
 
-このコマンドで何も表示されなければ、インターネット全体に開いているルールは無い（ただし、既定の VPC のルールは除く）。
+**期待する結果**: `sg-app` の **80 と 443（Cidrs が `0.0.0.0/0`）だけ**。それ以外（22・3000・5432 など）が出たら、すぐ理由を確認する。VPC の `default` セキュリティグループは、この手順書では使わない（中身を確認しておく）。
 
 ## 9. 後片付け（学習後）
 
@@ -180,7 +198,7 @@ VPC は、中に EC2・RDS などが無ければ、料金はかかりません�
 
 1. RDS と EC2 を消す（各章を参照）。
 2. サブネットグループを消す。
-3. セキュリティグループを消す（`sg-db` を先に消し、次に `sg-bastion`）。
+3. セキュリティグループを消す（`sg-db` を先に消し、次に `sg-app`）。
 4. VPC を消す（コンソールの VPC 削除は、関連するリソースをまとめて消してくれる場合がある。残っていないか確認する）。
 
 ## 10. 要確認

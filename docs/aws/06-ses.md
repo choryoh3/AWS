@@ -142,7 +142,7 @@ aws sesv2 get-email-identity --email-identity example.com --region $REGION \
 
 **公式の注意**: EC2 は、既定でポート 25 の送信が制限されています。**587 を使う**のが推奨です。
 
-**アプリの設定（`apps/web/.env.local` の例）**
+**アプリの設定（手元の開発用 `apps/web/.env.local` の例。本番は 08 章のとおり Secrets Manager に入れる）**
 
 ```bash
 SMTP_HOST=email-smtp.ap-southeast-2.amazonaws.com   # リージョンに合わせる
@@ -155,7 +155,7 @@ MAIL_FROM="Login <no-reply@example.com>"            # 検証済みのドメイ�
 
 **なぜ `SMTP_SECURE=false` で 587 なのか**: 587 は STARTTLS と呼ばれる方式で、アプリのライブラリ（nodemailer）は、587 では自動で暗号化に切り替えます。465 番を使う場合だけ `SMTP_SECURE=true` にします。
 
-> **秘密の値の扱い**: `SMTP_USER` と `SMTP_PASS` は、Git に入れない。本番では、Amplify のシークレット機能か、Secrets Manager に置く。
+> **秘密の値の扱い**: `SMTP_USER` と `SMTP_PASS` は、Git に入れない。本番では、Secrets Manager に置く（08 章）。
 
 ### 7.1 接続テスト（CLI で確かめる）
 
@@ -213,9 +213,14 @@ aws sesv2 put-account-details \
   --production-access-enabled \
   --mail-type TRANSACTIONAL \
   --website-url https://example.com \
+  --use-case-description "Sends a one-time 6-digit login code to a user who entered their own email address on our login page. One email per login attempt. Bounces and complaints are published to SNS and reviewed weekly. No marketing mail." \
   --additional-contact-email-addresses info@example.com \
-  --contact-language JA
+  --contact-language EN \
+  --region ap-southeast-2
 ```
+
+- **用途の説明（use case）は、AWS の担当者が読む。** 「誰に・どんな時に・何通・バウンスと苦情をどう扱うか」を、具体的に英語で書く（言語を JA にして日本語で書いてもよい）。
+- 本番でユーザーが自由に登録できる設定（`AUTH_ALLOW_SIGNUP=true`）のままだと、**第三者のメールアドレスに、認証コードを送らせる悪用**が起きる。申請前に、登録の制限や、送信回数の制限を決めておく（08 章）。
 
 **審査**
 
@@ -235,7 +240,10 @@ aws sesv2 put-account-details \
 2. その中の **Event destinations（イベントの送信先）** → **Add destination**。
 3. イベントの種類: **Bounce（バウンス）**、**Complaint（苦情）**、**Reject**。
 4. 送信先: **Amazon SNS**。SNS のトピック（例: `login-app-ses-events`）を作り、自分のメールアドレスを購読する。
-5. アプリからの送信時に、このコンフィギュレーションセットを指定する（SMTP ヘッダーの `X-SES-CONFIGURATION-SET`、またはコンソールの既定設定）。
+5. **送信元の ID（ドメイン）の「既定の設定セット（Default configuration set）」に、`login-app-config` を割り当てる。**
+   - SES → Identities → 対象のドメイン → **Configuration set** タブ → **Edit** → Default configuration set に選ぶ。
+   - **なぜこの方法か**: このアプリ（`apps/web/src/lib/mailer.ts`）は、SMTP の `X-SES-CONFIGURATION-SET` ヘッダーを付けない。既定の設定セットを ID に割り当てておけば、**アプリのコードを変えずに**、すべての送信にバウンス・苦情の通知が付く。
+   - 割り当て後、テスト送信（8 節の `bounce@simulator.amazonses.com` 宛て）で、SNS の通知が届くか確認する。
 
 > 公式の「Monitoring using event publishing」で、詳しい設定を確認してください。
 
@@ -262,6 +270,16 @@ aws sesv2 put-account-details \
 
 > SPF の書き方は、公式の「Authenticate email」ページの記載で確認してください（本ガイドの確認時点では、詳細が取得できなかったため、一般的な書き方として記載しています）。
 
+**重要（SPF だけでは DMARC が「合格」にならない）**
+
+- SES は、既定では、**`amazonses.com` 側のアドレス**（Return-Path）でメールを送る。受信側は、「From のドメイン」と「Return-Path のドメイン」が一致するかを見る（DMARC の「アラインメント」）。**既定では一致しないので、SPF 側は合格にならない。**
+- それでも、**DKIM が合格していれば、DMARC は合格する。** つまり、この構成の DMARC は、DKIM（5.3 の CNAME 3 つ）に頼る。**DKIM が Verified であることが、最も大事。**
+- SPF も合わせたいときは、**カスタム MAIL FROM ドメイン**（例: `mail.example.com`）を設定する。
+  1. SES → Identities → 対象のドメイン → **Custom MAIL FROM domain** → Edit。
+  2. サブドメイン（例: `mail.example.com`）を入れ、**画面に出る MX と TXT（SPF）を、DNS に追加**する。
+  3. ステータスが Verified になるのを待つ。
+- 設定の手順は、公式「Using a custom MAIL FROM domain」で確認する。
+
 ### 10.3 DMARC（方針の宣言）
 
 - `_dmarc.example.com` の TXT レコード。例（まずは監視だけ）: `v=DMARC1; p=none; rua=mailto:dmarc-reports@example.com`
@@ -284,7 +302,7 @@ aws sesv2 put-account-details \
 **なぜ**: パスワードを定期的に変えると、万一の漏えいの影響を小さくできるため。
 
 1. SES → SMTP settings → **Create SMTP credentials** で、新しいユーザーを作る（既存とは別の名前）。
-2. アプリの秘密の値（Secrets Manager や Amplify のシークレット）を、新しい値に更新する。
+2. アプリの秘密の値（Secrets Manager のシークレット。08 章）を、新しい値に更新し、アプリを再起動する。
 3. アプリが新しい値で送れることを、テストで確認する。
 4. 古いユーザーの**アクセスキーを無効化**し、問題がなければ削除する（IAM → Users）。
 
@@ -317,6 +335,7 @@ aws sesv2 put-account-details \
 ## 13. 要確認
 
 1. 簡易版で、SES の Identity・SMTP 認証情報・Configuration set が、すべて作れるか（SES は対応サービス一覧に含まれる）
-2. 公式の「Authenticate email」（SPF・DMARC）の詳細（本確認では取得できなかった）
+2. 公式の「Authenticate email」（SPF・DMARC）と、「Using a custom MAIL FROM domain」の詳細（本確認では取得できなかった）
 3. Mail Manager SMTP と、IAM ユーザー方式の、この画面での違い（作成時の画面で確認）
 4. 送信量の統計（Account dashboard）の、この簡易版での表示
+5. 識別子（ID）の「既定の設定セット」を割り当てる画面の名称（画面で確認）
